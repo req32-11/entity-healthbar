@@ -67,7 +67,7 @@ public final class HealthBarRenderer {
         Quaternionf cameraRotation = camera.rotation();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
-        float partialTick = event.getPartialTick();
+        float partialTick = event.getPartialTick().getGameTimeDeltaTicks();
 
         for (Entity candidate : minecraft.level.entitiesForRendering()) {
             if (!(candidate instanceof LivingEntity entity)) {
