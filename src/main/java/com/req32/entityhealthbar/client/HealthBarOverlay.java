@@ -4,12 +4,11 @@ import com.req32.entityhealthbar.HealthBarsMod;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -18,15 +17,15 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
-import org.joml.Quaternionf;
-import org.joml.Vector3f;
 
 /**
  * Renders floating health bars above every visible living entity.
  *
- * <p>The bars are pure HUD geometry: each entity's head anchor is projected from world space onto
- * the screen with the camera transform + perspective parameters, then drawn with {@link GuiGraphics}.
- * This never touches the 3D pose stack, so it is immune to modded pipelines (Sodium / Iris / shaders).
+ * <p>The bars are pure HUD geometry: each entity's head anchor is projected onto the screen with an
+ * explicit camera basis (forward / right / up) plus the perspective parameters, then drawn with
+ * {@link GuiGraphics}. No 3D pose stack is involved, so modded pipelines (Sodium / Iris / shaders)
+ * cannot break it, and the projection stays anchored to the entity instead of drifting with the
+ * camera.
  */
 @EventBusSubscriber(modid = HealthBarsMod.MODID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
 public final class HealthBarOverlay {
@@ -34,7 +33,7 @@ public final class HealthBarOverlay {
     private static final ResourceLocation LAYER_ID =
             ResourceLocation.fromNamespaceAndPath(HealthBarsMod.MODID, "health_bars");
 
-    /** Render distance for bars, in blocks. Beyond this the bar is not drawn at all. */
+    /** Bars are not drawn at all beyond this distance, in blocks. */
     private static final double MAX_DISTANCE = 40.0D;
     /** Bars narrower than this many pixels are dropped as unreadable specks. */
     private static final int MIN_BAR_WIDTH = 16;
@@ -50,6 +49,8 @@ public final class HealthBarOverlay {
     private static final int COLOR_TEXT = 0xFFF2F2F2;
     private static final int COLOR_TICK = 0x40FFFFFF;
 
+    private static final Vec3 WORLD_UP = new Vec3(0.0D, 1.0D, 0.0D);
+
     private HealthBarOverlay() {}
 
     @SubscribeEvent
@@ -62,10 +63,20 @@ public final class HealthBarOverlay {
         if (mc.level == null || mc.player == null || mc.options.hideGui) {
             return;
         }
+
         float partialTick = delta.getGameTimeDeltaPartialTick(false);
-        Camera camera = mc.gameRenderer.getMainCamera();
-        Vec3 camPos = camera.getPosition();
-        Quaternionf camRot = camera.rotation();
+
+        // Explicit, sign-stable camera basis: forward is where the camera looks, right is the
+        // camera's right-hand side, up is the camera's up. Projecting on these three axes avoids
+        // guessing the handedness of the camera quaternion.
+        Vec3 camPos = mc.gameRenderer.getMainCamera().getPosition();
+        Vec3 forward = mc.player.getViewVector(partialTick).normalize();
+        Vec3 right = forward.cross(WORLD_UP);
+        if (right.lengthSqr() < 1.0E-6D) {
+            right = new Vec3(1.0D, 0.0D, 0.0D);
+        }
+        right = right.normalize();
+        Vec3 up = right.cross(forward).normalize();
 
         double fov = mc.options.fov().get().doubleValue();
         double tanHalfY = Math.tan(Math.toRadians(fov) * 0.5D);
@@ -81,38 +92,42 @@ public final class HealthBarOverlay {
             if (living == mc.player || living.isRemoved() || living.isInvisible() || living.isDeadOrDying()) {
                 continue;
             }
-            double dx = living.getX() - camPos.x;
-            double dy = living.getY() - camPos.y;
-            double dz = living.getZ() - camPos.z;
-            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+            // Interpolated position so the bar glides with the smoothly animated entity model
+            // instead of snapping once per tick.
+            double ex = Mth.lerp(partialTick, (float) living.xo, (float) living.getX());
+            double ey = Mth.lerp(partialTick, (float) living.yo, (float) living.getY());
+            double ez = Mth.lerp(partialTick, (float) living.zo, (float) living.getZ());
+
+            double anchorUp = living.getBbHeight() + 0.55D;
+            Vec3 off = new Vec3(ex - camPos.x, ey + anchorUp - camPos.y, ez - camPos.z);
+
+            double distance = off.length();
             if (distance > MAX_DISTANCE || distance < 0.5D) {
                 continue;
             }
 
-            // Anchor: just above the top of the entity's bounding box.
-            double anchorUp = living.getBbHeight() + 0.55D;
-            Vector3f view = camRot.transform(
-                    new Vector3f((float) dx, (float) (dy + anchorUp), (float) dz));
-            double depth = -view.z();
-            if (depth < 0.2D) {
-                continue; // behind the camera or right on the near plane
+            double depth = off.dot(forward);
+            if (depth < 0.3D) {
+                continue; // behind the camera or too close to the near plane
             }
 
-            double sx = ((view.x() / depth) / tanHalfX * 0.5D + 0.5D) * screenW;
-            double sy = (0.5D - (view.y() / depth) / tanHalfY * 0.5D) * screenH;
+            double sx = ((off.dot(right) / depth) / tanHalfX * 0.5D + 0.5D) * screenW;
+            double sy = (0.5D - (off.dot(up) / depth) / tanHalfY * 0.5D) * screenH;
             if (sx < -120 || sx > screenW + 120 || sy < -120 || sy > screenH + 120) {
                 continue;
             }
 
-            float hp = living.getHealth();
-            float maxHp = Math.max(1.0F, living.getMaxHealth());
             double scale = Mth.clamp(6.0D / distance, 0.45D, 1.15D);
             int barW = Mth.clamp((int) Math.round(58 * scale), 22, 92);
             if (barW < MIN_BAR_WIDTH) {
                 continue;
             }
             int barH = Mth.clamp(barW / 8, 4, 11);
-            bars.add(new Bar((int) Math.round(sx), (int) Math.round(sy), depth, barW, barH,
+
+            float hp = living.getHealth();
+            float maxHp = Math.max(1.0F, living.getMaxHealth());
+            bars.add(new Bar((int) Math.round(sx), (int) Math.round(sy), distance, barW, barH,
                     Mth.clamp(hp / maxHp, 0.0F, 1.0F), hp, maxHp));
         }
 
@@ -120,7 +135,7 @@ public final class HealthBarOverlay {
             return;
         }
         // Draw far ones first so close ones stack on top.
-        bars.sort(Comparator.comparingDouble((Bar b) -> b.depth).reversed());
+        bars.sort(Comparator.comparingDouble((Bar b) -> b.distance).reversed());
         int drawn = 0;
         for (Bar bar : bars) {
             if (drawn++ >= MAX_BARS) {
@@ -130,7 +145,7 @@ public final class HealthBarOverlay {
         }
     }
 
-    private record Bar(int cx, int bottom, double depth, int width, int height, float ratio,
+    private record Bar(int cx, int bottom, double distance, int width, int height, float ratio,
                        float hp, float maxHp) {
 
         void draw(GuiGraphics g) {
