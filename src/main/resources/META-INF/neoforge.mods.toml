@@ -1,0 +1,29 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "entityhealthbar"
+version = "1.0.0"
+displayName = "Entity Health Bars"
+authors = "req32-11"
+description = '''
+Floating health bars above every living entity.
+Green / yellow / red fill by remaining health, thin dark frame, a soft top highlight
+and a small current/max health readout under the bar. Rendered only on the client,
+within 48 blocks, and never for yourself or spectators.
+'''
+
+[[dependencies.entityhealthbar]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.268,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.entityhealthbar]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.22)"
+ordering = "NONE"
+side = "BOTH"
