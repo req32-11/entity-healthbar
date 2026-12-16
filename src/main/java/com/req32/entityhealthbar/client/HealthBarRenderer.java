@@ -15,21 +15,24 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Draws a floating health bar above every living entity.
  *
- * <p>The pose stack handed to {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES} is already in
- * camera space: it carries the camera rotation and is translated so the camera sits at the origin,
- * which is exactly why entities rendered in it land on screen correctly. So we only translate by
- * {@code entityPos - cameraPos} and must <em>not</em> apply the camera rotation again - doing both
- * stacks two rotations and the quad ends up leaning towards the ground.</p>
- *
- * <p>In camera space +X is right and +Y is up, while {@link GuiGraphics} draws text with +Y
- * downwards, so the scale flips Y only (X stays positive so glyphs are not mirrored).</p>
+ * <p>The pose stack handed to {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES} comes with a
+ * transform we cannot take for granted, so every bar starts from an identity matrix and is
+ * rebuilt here as {@code projection * R(camera) * T(entityOffset) * S}: wipe the inherited matrix,
+ * rotate by the camera orientation, translate to the entity in world units, then scale down to
+ * GUI pixel size. That result is the same whichever space the incoming pose was in.</p>
  */
 @EventBusSubscriber(modid = HealthBarsMod.MODID, value = Dist.CLIENT)
 public final class HealthBarRenderer {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("EHB");
 
     private static final double MAX_DISTANCE = 48.0D;
     private static final double MAX_DISTANCE_SQR = MAX_DISTANCE * MAX_DISTANCE;
@@ -51,6 +54,9 @@ public final class HealthBarRenderer {
     private static final int COLOR_WARN = 0xFFE0B33C;
     private static final int COLOR_CRITICAL = 0xFFE04A4A;
 
+    /** Diagnostic output, printed for the first few frames only so the log stays readable. */
+    private static int probeFrames = 3;
+
     private HealthBarRenderer() {
     }
 
@@ -67,9 +73,20 @@ public final class HealthBarRenderer {
 
         Camera camera = event.getCamera();
         Vec3 cameraPos = camera.getPosition();
+        Quaternionf cameraRotation = camera.rotation();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
         float partialTick = event.getPartialTick().getGameTimeDeltaTicks();
+
+        int drawn = 0;
+        StringBuilder probe = probeFrames > 0 ? new StringBuilder() : null;
+        if (probe != null) {
+            Matrix4f inherited = new Matrix4f(pose.last().pose());
+            probe.append(String.format("camera=(%.2f, %.2f, %.2f) inherited=[%.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f]%n",
+                    cameraPos.x, cameraPos.y, cameraPos.z,
+                    inherited.m00(), inherited.m01(), inherited.m02(), inherited.m03(),
+                    inherited.m10(), inherited.m11(), inherited.m12(), inherited.m13()));
+        }
 
         for (Entity candidate : minecraft.level.entitiesForRendering()) {
             if (!(candidate instanceof LivingEntity entity)) {
@@ -97,8 +114,18 @@ public final class HealthBarRenderer {
             float health = Math.max(0.0F, entity.getHealth());
             float ratio = Math.min(1.0F, health / maxHealth);
 
+            if (probe != null && drawn < 6) {
+                probe.append(String.format("  entity %s h=%.2f pos=(%.1f, %.1f, %.1f) off=(%.2f, %.2f, %.2f) dist=%.1f%n",
+                        entity.getType().toShortString(), entity.getBbHeight(),
+                        entityPos.x, entityPos.y, entityPos.z, dx, dy, dz,
+                        Math.sqrt(dx * dx + dy * dy + dz * dz)));
+            }
+            drawn++;
+
             pose.pushPose();
-            // Anchor at the top of the hitbox; everything is drawn upwards from here.
+            // Drop whatever transform the level pose carried, then rebuild it from scratch.
+            pose.last().pose().identity();
+            pose.mulPose(cameraRotation);
             pose.translate(dx, dy + entity.getBbHeight() + 0.55D, dz);
             pose.scale(SCALE, -SCALE, SCALE);
 
@@ -107,6 +134,12 @@ public final class HealthBarRenderer {
             buffers.endBatch(RenderType.gui());
 
             pose.popPose();
+        }
+
+        if (probe != null) {
+            probe.append("  total drawn=").append(drawn).append('\n');
+            LOGGER.info("stage-probe\n{}", probe);
+            probeFrames--;
         }
     }
 
