@@ -34,8 +34,10 @@ public final class HealthBarOverlay {
     private static final ResourceLocation LAYER_ID =
             ResourceLocation.fromNamespaceAndPath(HealthBarsMod.MODID, "health_bars");
 
-    /** Render distance for bars, in blocks. */
-    private static final double MAX_DISTANCE = 64.0D;
+    /** Render distance for bars, in blocks. Beyond this the bar is not drawn at all. */
+    private static final double MAX_DISTANCE = 40.0D;
+    /** Bars narrower than this many pixels are dropped as unreadable specks. */
+    private static final int MIN_BAR_WIDTH = 16;
     /** Hard cap so a crowded farm cannot flood the screen. */
     private static final int MAX_BARS = 64;
 
@@ -106,6 +108,9 @@ public final class HealthBarOverlay {
             float maxHp = Math.max(1.0F, living.getMaxHealth());
             double scale = Mth.clamp(6.0D / distance, 0.45D, 1.15D);
             int barW = Mth.clamp((int) Math.round(58 * scale), 22, 92);
+            if (barW < MIN_BAR_WIDTH) {
+                continue;
+            }
             int barH = Mth.clamp(barW / 8, 4, 11);
             bars.add(new Bar((int) Math.round(sx), (int) Math.round(sy), depth, barW, barH,
                     Mth.clamp(hp / maxHp, 0.0F, 1.0F), hp, maxHp));
