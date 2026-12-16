@@ -15,16 +15,18 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import org.joml.Quaternionf;
 
 /**
  * Draws a floating health bar above every living entity.
  *
- * <p>Rendering happens in {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES}, where the pose stack
- * is in world space with the camera at the origin. Translating by {@code entityPos - cameraPos}
- * and then applying the camera rotation gives a quad that always faces the screen. Doing the same
- * inside {@code RenderLivingEvent.Post} does not work: that pose already carries the entity's own
- * body rotation, so the two rotations stack and the quad ends up tilted towards the ground.</p>
+ * <p>The pose stack handed to {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES} is already in
+ * camera space: it carries the camera rotation and is translated so the camera sits at the origin,
+ * which is exactly why entities rendered in it land on screen correctly. So we only translate by
+ * {@code entityPos - cameraPos} and must <em>not</em> apply the camera rotation again - doing both
+ * stacks two rotations and the quad ends up leaning towards the ground.</p>
+ *
+ * <p>In camera space +X is right and +Y is up, while {@link GuiGraphics} draws text with +Y
+ * downwards, so the scale flips Y only (X stays positive so glyphs are not mirrored).</p>
  */
 @EventBusSubscriber(modid = HealthBarsMod.MODID, value = Dist.CLIENT)
 public final class HealthBarRenderer {
@@ -38,6 +40,7 @@ public final class HealthBarRenderer {
     private static final int BAR_WIDTH = 54;
     private static final int BAR_HEIGHT = 7;
     private static final int HALF_WIDTH = BAR_WIDTH / 2;
+    private static final int TEXT_GAP = 10;
 
     private static final int COLOR_FRAME = 0xF0111418;
     private static final int COLOR_TRACK = 0xC01C2026;
@@ -64,7 +67,6 @@ public final class HealthBarRenderer {
 
         Camera camera = event.getCamera();
         Vec3 cameraPos = camera.getPosition();
-        Quaternionf cameraRotation = camera.rotation();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
         float partialTick = event.getPartialTick().getGameTimeDeltaTicks();
@@ -96,9 +98,9 @@ public final class HealthBarRenderer {
             float ratio = Math.min(1.0F, health / maxHealth);
 
             pose.pushPose();
-            pose.translate(dx, dy + entity.getBbHeight() + 0.75D, dz);
-            pose.mulPose(cameraRotation);
-            pose.scale(-SCALE, -SCALE, SCALE);
+            // Anchor at the top of the hitbox; everything is drawn upwards from here.
+            pose.translate(dx, dy + entity.getBbHeight() + 0.55D, dz);
+            pose.scale(SCALE, -SCALE, SCALE);
 
             GuiGraphics graphics = new GuiGraphics(minecraft, buffers);
             drawBar(graphics, minecraft, ratio, health, maxHealth);
@@ -111,26 +113,29 @@ public final class HealthBarRenderer {
     private static void drawBar(GuiGraphics graphics, Minecraft minecraft, float ratio, float health, float maxHealth) {
         int left = -HALF_WIDTH;
         int right = left + BAR_WIDTH;
+        int bottom = 0;
+        int top = bottom - BAR_HEIGHT;
 
         // Frame, then the recessed track.
-        graphics.fill(left, 0, right, BAR_HEIGHT, COLOR_FRAME);
-        graphics.fill(left + 1, 1, right - 1, BAR_HEIGHT - 1, COLOR_TRACK);
+        graphics.fill(left, top, right, bottom, COLOR_FRAME);
+        graphics.fill(left + 1, top + 1, right - 1, bottom - 1, COLOR_TRACK);
 
         int innerWidth = BAR_WIDTH - 2;
         int filled = (int) Math.round(innerWidth * ratio);
         int color = ratio > 0.6F ? COLOR_HEALTHY : ratio > 0.3F ? COLOR_WARN : COLOR_CRITICAL;
 
         if (filled > 0) {
-            graphics.fill(left + 1, 1, left + 1 + filled, BAR_HEIGHT - 1, color);
+            graphics.fill(left + 1, top + 1, left + 1 + filled, bottom - 1, color);
             // One-pixel highlight along the top of the fill for a bit of depth.
-            graphics.fill(left + 1, 1, left + 1 + filled, 2, COLOR_HIGHLIGHT);
+            graphics.fill(left + 1, top + 1, left + 1 + filled, top + 2, COLOR_HIGHLIGHT);
         }
 
         // Faint tick mark at the exact centre so you can eyeball "half health".
-        graphics.fill(-1, 1, 0, BAR_HEIGHT - 1, COLOR_HIGHLIGHT);
+        graphics.fill(-1, top + 1, 0, bottom - 1, COLOR_HIGHLIGHT);
 
         String text = Integer.toString((int) Math.ceil(health)) + "/" + Integer.toString((int) Math.ceil(maxHealth));
         int textWidth = minecraft.font.width(text);
-        graphics.drawString(minecraft.font, text, -textWidth / 2, BAR_HEIGHT + 2, COLOR_TEXT, false);
+        // Negative Y is up after the flip, so the numbers sit just above the bar.
+        graphics.drawString(minecraft.font, text, -textWidth / 2, top - TEXT_GAP, COLOR_TEXT, false);
     }
 }
