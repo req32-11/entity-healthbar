@@ -2,24 +2,29 @@ package com.req32.entityhealthbar.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.req32.entityhealthbar.HealthBarsMod;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Quaternionf;
 
 /**
  * Draws a floating health bar above every living entity.
  *
- * <p>Style: a thin dark frame with a soft track inside, filled green / amber / red
- * depending on how much health is left, a faint highlight strip along the top of
- * the fill, and the exact {@code current/max} numbers underneath in small text.</p>
+ * <p>Rendering happens in {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES}, where the pose stack
+ * is in world space with the camera at the origin. Translating by {@code entityPos - cameraPos}
+ * and then applying the camera rotation gives a quad that always faces the screen. Doing the same
+ * inside {@code RenderLivingEvent.Post} does not work: that pose already carries the entity's own
+ * body rotation, so the two rotations stack and the quad ends up tilted towards the ground.</p>
  */
 @EventBusSubscriber(modid = HealthBarsMod.MODID, value = Dist.CLIENT)
 public final class HealthBarRenderer {
@@ -47,45 +52,60 @@ public final class HealthBarRenderer {
     }
 
     @SubscribeEvent
-    public static void onRenderLivingPost(RenderLivingEvent.Post<?, ?> event) {
+    public static void onRenderLevelStage(RenderLevelStageEvent event) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
+            return;
+        }
+
         Minecraft minecraft = Minecraft.getInstance();
-        LivingEntity entity = event.getEntity();
-
-        if (minecraft.player == null || entity == minecraft.player) {
-            return;
-        }
-        if (!entity.isAlive() || entity.isInvisible()) {
-            return;
-        }
-        if (entity instanceof Player player && player.isSpectator()) {
-            return;
-        }
-        if (minecraft.player.distanceToSqr(entity) > MAX_DISTANCE_SQR) {
+        if (minecraft.level == null || minecraft.player == null) {
             return;
         }
 
-        float maxHealth = entity.getMaxHealth();
-        if (maxHealth <= 0.0F) {
-            return;
-        }
-        float health = Math.max(0.0F, entity.getHealth());
-        float ratio = Math.min(1.0F, health / maxHealth);
-
+        Camera camera = event.getCamera();
+        Vec3 cameraPos = camera.getPosition();
+        Quaternionf cameraRotation = camera.rotation();
         PoseStack pose = event.getPoseStack();
-        pose.pushPose();
-
-        // Sit just above the entity's hitbox, then face the camera.
-        pose.translate(0.0D, entity.getBbHeight() + 0.45D, 0.0D);
-        Quaternionf cameraRotation = minecraft.gameRenderer.getMainCamera().rotation();
-        pose.mulPose(cameraRotation);
-        pose.scale(-SCALE, -SCALE, SCALE);
-
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
-        GuiGraphics graphics = new GuiGraphics(minecraft, buffers);
-        drawBar(graphics, minecraft, ratio, health, maxHealth);
-        buffers.endBatch(RenderType.gui());
+        float partialTick = event.getPartialTick();
 
-        pose.popPose();
+        for (Entity candidate : minecraft.level.entitiesForRendering()) {
+            if (!(candidate instanceof LivingEntity entity)) {
+                continue;
+            }
+            if (entity == minecraft.player || !entity.isAlive() || entity.isInvisible()) {
+                continue;
+            }
+            if (entity instanceof Player player && player.isSpectator()) {
+                continue;
+            }
+
+            Vec3 entityPos = entity.getPosition(partialTick);
+            double dx = entityPos.x - cameraPos.x;
+            double dy = entityPos.y - cameraPos.y;
+            double dz = entityPos.z - cameraPos.z;
+            if (dx * dx + dy * dy + dz * dz > MAX_DISTANCE_SQR) {
+                continue;
+            }
+
+            float maxHealth = entity.getMaxHealth();
+            if (maxHealth <= 0.0F) {
+                continue;
+            }
+            float health = Math.max(0.0F, entity.getHealth());
+            float ratio = Math.min(1.0F, health / maxHealth);
+
+            pose.pushPose();
+            pose.translate(dx, dy + entity.getBbHeight() + 0.75D, dz);
+            pose.mulPose(cameraRotation);
+            pose.scale(-SCALE, -SCALE, SCALE);
+
+            GuiGraphics graphics = new GuiGraphics(minecraft, buffers);
+            drawBar(graphics, minecraft, ratio, health, maxHealth);
+            buffers.endBatch(RenderType.gui());
+
+            pose.popPose();
+        }
     }
 
     private static void drawBar(GuiGraphics graphics, Minecraft minecraft, float ratio, float health, float maxHealth) {
