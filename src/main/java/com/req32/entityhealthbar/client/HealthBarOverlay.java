@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.DeltaTracker;
@@ -64,7 +65,7 @@ public final class HealthBarOverlay {
         Vec3 camPos = camera.getPosition();
         Quaternionf camRot = camera.rotation();
 
-        double fov = mc.gameRenderer.getFov(camera, partialTick, true);
+        double fov = mc.options.fov().get().doubleValue();
         double tanHalfY = Math.tan(Math.toRadians(fov) * 0.5D);
         int screenW = graphics.guiWidth();
         int screenH = graphics.guiHeight();
@@ -156,8 +157,9 @@ public final class HealthBarOverlay {
             // Numbers underneath.
             if (width >= 34) {
                 String label = String.format("%.0f/%.0f", hp, maxHp);
-                int textW = g.font.width(label);
-                g.drawString(g.font, label, cx - textW / 2, bottomEdge + 2, COLOR_TEXT, true);
+                Font font = Minecraft.getInstance().font;
+                int textW = font.width(label);
+                g.drawString(font, label, cx - textW / 2, bottomEdge + 2, COLOR_TEXT, true);
             }
         }
     }
